@@ -88,8 +88,9 @@ export function ResultPanel({
         </Alert>
       ) : null}
 
+      {/* auto-fit, so one image fills the panel and two or more share it. */}
       {data.assets.length > 0 ? (
-        <div className="grid gap-4 sm:grid-cols-2">
+        <div className="grid gap-4 sm:grid-cols-[repeat(auto-fit,minmax(200px,1fr))]">
           {data.assets.map((asset) => (
             <figure key={asset.id} className="grid gap-2">
               <img
@@ -97,27 +98,32 @@ export function ResultPanel({
                 alt={data.prompt}
                 className="w-full rounded-md border bg-muted object-contain"
               />
-              <figcaption className="flex items-center gap-2 text-xs text-muted-foreground">
+              <figcaption className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
                 {asset.width && asset.height ? (
-                  <span>
+                  <span className="whitespace-nowrap tabular-nums">
                     {asset.width}×{asset.height}
                   </span>
                 ) : null}
-                <span>{(asset.bytes / 1024).toFixed(0)} KB</span>
-                <a
-                  href={asset.download_url}
-                  className="ml-auto inline-flex items-center gap-1 underline-offset-2 hover:underline"
-                  download
-                >
-                  <Download className="size-3" /> Download
-                </a>
-                <button
-                  type="button"
-                  className="inline-flex items-center gap-1 underline-offset-2 hover:underline"
-                  onClick={() => onUseAsReference(asset)}
-                >
-                  Use as reference
-                </button>
+                <span className="whitespace-nowrap tabular-nums">
+                  {(asset.bytes / 1024).toFixed(0)} KB
+                </span>
+                {/* Its own group: the numbers must never break or meet the links. */}
+                <div className="ml-auto flex items-center gap-3">
+                  <a
+                    href={asset.download_url}
+                    className="inline-flex items-center gap-1 whitespace-nowrap underline-offset-2 hover:underline"
+                    download
+                  >
+                    <Download className="size-3" /> Download
+                  </a>
+                  <button
+                    type="button"
+                    className="whitespace-nowrap underline-offset-2 hover:underline"
+                    onClick={() => onUseAsReference(asset)}
+                  >
+                    Use as reference
+                  </button>
+                </div>
               </figcaption>
             </figure>
           ))}
