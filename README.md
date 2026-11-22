@@ -114,7 +114,11 @@ cd backend && uv run pytest -m live          # one real, cheap OpenRouter call
 cd backend && uv run ruff check && uv run ruff format --check
 ```
 
-CI runs the same three plus `alembic check`, a frontend typecheck/lint/build, and a Docker
+```bash
+cd frontend && npm test            # component wiring + keyboard, no browser, no network
+```
+
+CI runs the same three plus `alembic check`, a frontend typecheck/lint/test/build, and a Docker
 build that boots the image and asserts `/health`, `/api/docs` → `404`, uid `10001` and a
 writable `/data` (`.github/workflows/ci.yml`).
 

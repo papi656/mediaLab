@@ -6,6 +6,9 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>mediaLab</title>
     <meta name="description" content="Private image generation." />
+    <!-- Blocking, same-origin, and before the stylesheet so a dark-mode user never
+         sees a white flash. The CSP allows 'self' scripts, so this cannot be inline. -->
+    <script src="/theme-init.js"></script>
   </head>
   <body>
     <div id="root"></div>

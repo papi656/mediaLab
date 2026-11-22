@@ -1,10 +1,15 @@
 import { useState } from 'react'
+import { Eye, EyeOff } from 'lucide-react'
+import { Field, FieldLabel } from '@ui-sdk/react/field'
+import {
+  PasswordInput,
+  PasswordInputControl,
+  PasswordInputToggle,
+} from '@ui-sdk/react/password-input'
 
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
-import { Input } from '@/components/ui/input'
-import { Label } from '@/components/ui/label'
 import { ApiError } from '@/lib/api'
 import { useLogin } from '@/lib/hooks'
 
@@ -29,18 +34,25 @@ export default function LoginPage() {
               login.mutate(password)
             }}
           >
-            <div className="grid gap-2">
-              <Label htmlFor="password">Password</Label>
-              <Input
-                id="password"
+            <Field name="password">
+              <FieldLabel>Password</FieldLabel>
+              <PasswordInput
                 name="password"
-                type="password"
-                autoComplete="current-password"
-                autoFocus
                 value={password}
-                onChange={(event) => setPassword(event.target.value)}
-              />
-            </div>
+                onValueChange={(next) => setPassword(next)}
+              >
+                <PasswordInputControl autoFocus />
+                <PasswordInputToggle aria-label="Show password">
+                  {(state) =>
+                    state.visible ? (
+                      <EyeOff aria-hidden="true" />
+                    ) : (
+                      <Eye aria-hidden="true" />
+                    )
+                  }
+                </PasswordInputToggle>
+              </PasswordInput>
+            </Field>
 
             {error ? (
               <Alert variant="destructive">

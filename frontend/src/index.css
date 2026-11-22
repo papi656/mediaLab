@@ -1,4 +1,9 @@
+/* Only @layer statements may precede @import. ui-sdk injects a little runtime CSS
+   (closed popups, backdrops) here, so declaring the layer keeps our styles above it. */
+@layer ui-sdk;
+
 @import "tailwindcss";
+@import "@ui-sdk/core/web.css" layer(components);
 @import "tw-animate-css";
 @import "shadcn/tailwind.css";
 @import "@fontsource-variable/geist";
@@ -81,6 +86,27 @@
     --sidebar-accent-foreground: oklch(0.205 0 0);
     --sidebar-border: oklch(0.922 0 0);
     --sidebar-ring: oklch(0.708 0 0);
+    color-scheme: light;
+
+    /* ui-sdk's default look reads these; pointing them at the tokens above makes
+       its parts match the app, and follow .dark without a second block. */
+    --ui-background: var(--background);
+    --ui-foreground: var(--foreground);
+    --ui-muted: var(--muted);
+    /* Darker than --muted-foreground: on --ui-muted fills the app's value measures
+       4.35:1, under the 4.5:1 text minimum. */
+    --ui-muted-foreground: oklch(0.46 0 0);
+    --ui-border: var(--border);
+    --ui-input: var(--input);
+    --ui-primary: var(--primary);
+    --ui-primary-foreground: var(--primary-foreground);
+    --ui-destructive: var(--destructive);
+    --ui-ring: var(--ring);
+    --ui-ring-border: var(--ring);
+    --ui-overlay: oklch(0 0 0 / 50%);
+    --ui-radius: var(--radius);
+    --ui-font-sans: var(--font-sans);
+    --ui-font-size: 0.875rem;
 }
 
 .dark {
@@ -115,6 +141,8 @@
     --sidebar-accent-foreground: oklch(0.985 0 0);
     --sidebar-border: oklch(1 0 0 / 10%);
     --sidebar-ring: oklch(0.556 0 0);
+    color-scheme: dark;
+    --ui-muted-foreground: var(--muted-foreground);
 }
 
 @layer base {

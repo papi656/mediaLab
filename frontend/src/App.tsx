@@ -1,6 +1,7 @@
 import { Link, NavLink, Route, Routes } from 'react-router-dom'
 
 import { Button } from '@/components/ui/button'
+import { ThemeToggle } from '@/components/theme-toggle'
 import { useLogout, useMe } from '@/lib/hooks'
 import { cn } from '@/lib/utils'
 import GeneratePage from '@/routes/Generate'
@@ -26,7 +27,7 @@ function Shell() {
   return (
     <div className="min-h-svh bg-background">
       <header className="border-b">
-        <div className="mx-auto flex h-14 max-w-6xl items-center gap-6 px-6">
+        <div className="mx-auto flex max-w-6xl flex-wrap items-center gap-x-6 gap-y-2 px-6 py-2 sm:h-14 sm:flex-nowrap sm:py-0">
           <Link to="/" className="text-sm font-semibold tracking-tight">
             mediaLab
           </Link>
@@ -34,7 +35,8 @@ function Shell() {
             <NavItem to="/">Generate</NavItem>
             <NavItem to="/history">History</NavItem>
           </nav>
-          <div className="ml-auto">
+          <div className="ml-auto flex items-center gap-2">
+            <ThemeToggle />
             {me.data?.authenticated ? (
               <Button variant="ghost" size="sm" onClick={() => logout.mutate()}>
                 Log out

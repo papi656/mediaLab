@@ -1,4 +1,13 @@
-import { Input } from '@/components/ui/input'
+import { Field, FieldDescription, FieldLabel } from '@ui-sdk/react/field'
+import {
+  NumberInput,
+  NumberInputControl,
+  NumberInputDecrement,
+  NumberInputGroup,
+  NumberInputIncrement,
+} from '@ui-sdk/react/number-input'
+import { Minus, Plus } from 'lucide-react'
+
 import { Label } from '@/components/ui/label'
 import {
   Select,
@@ -135,62 +144,65 @@ export function ParamFields({
       ) : null}
 
       {caps.n.max > 1 ? (
-        <div className="grid gap-2">
-          <Label htmlFor="n">Images</Label>
-          <Input
-            id="n"
-            type="number"
+        <Field>
+          <FieldLabel>Images</FieldLabel>
+          <NumberInput
+            value={value.n}
             min={caps.n.min}
             max={caps.n.max}
-            value={value.n}
-            onChange={(event) => {
-              const next = Number(event.target.value)
-              onChange({
-                n: Number.isFinite(next)
-                  ? Math.min(Math.max(next, caps.n.min), caps.n.max)
-                  : caps.n.min,
-              })
-            }}
-          />
-          <p className="text-xs text-muted-foreground">
+            onValueChange={(next) => onChange({ n: next ?? caps.n.min })}
+          >
+            <NumberInputGroup>
+              <NumberInputDecrement aria-label="Fewer images">
+                <Minus aria-hidden="true" />
+              </NumberInputDecrement>
+              <NumberInputControl />
+              <NumberInputIncrement aria-label="More images">
+                <Plus aria-hidden="true" />
+              </NumberInputIncrement>
+            </NumberInputGroup>
+          </NumberInput>
+          <FieldDescription>
             {caps.n.min}–{caps.n.max} per request
-          </p>
-        </div>
+          </FieldDescription>
+        </Field>
       ) : null}
 
       {caps.supports_seed ? (
-        <div className="grid gap-2">
-          <Label htmlFor="seed">Seed</Label>
-          <Input
-            id="seed"
-            type="number"
-            placeholder="random"
-            value={value.seed ?? ''}
-            onChange={(event) =>
-              onChange({ seed: event.target.value === '' ? null : Number(event.target.value) })
-            }
-          />
-        </div>
+        <Field>
+          <FieldLabel>Seed</FieldLabel>
+          <NumberInput
+            value={value.seed}
+            onValueChange={(next) => onChange({ seed: next })}
+          >
+            <NumberInputGroup>
+              <NumberInputControl placeholder="random" />
+            </NumberInputGroup>
+          </NumberInput>
+        </Field>
       ) : null}
 
       {caps.supports_compression ? (
-        <div className="grid gap-2">
-          <Label htmlFor="compression">Compression</Label>
-          <Input
-            id="compression"
-            type="number"
+        <Field>
+          <FieldLabel>Compression</FieldLabel>
+          <NumberInput
+            value={value.output_compression}
             min={0}
             max={100}
-            placeholder="default"
-            value={value.output_compression ?? ''}
-            onChange={(event) =>
-              onChange({
-                output_compression:
-                  event.target.value === '' ? null : Number(event.target.value),
-              })
-            }
-          />
-        </div>
+            onValueChange={(next) => onChange({ output_compression: next })}
+          >
+            <NumberInputGroup>
+              <NumberInputDecrement aria-label="Less compression">
+                <Minus aria-hidden="true" />
+              </NumberInputDecrement>
+              <NumberInputControl placeholder="default" />
+              <NumberInputIncrement aria-label="More compression">
+                <Plus aria-hidden="true" />
+              </NumberInputIncrement>
+            </NumberInputGroup>
+          </NumberInput>
+          <FieldDescription>0–100. Higher means a smaller file.</FieldDescription>
+        </Field>
       ) : null}
     </div>
   )

@@ -59,7 +59,7 @@ jobs:
           DATA_DIR: ${{ runner.temp }}/alembic
 
   frontend:
-    name: frontend (typecheck + lint + build)
+    name: frontend (typecheck + lint + tests + build)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -78,6 +78,10 @@ jobs:
 
       - working-directory: frontend
         run: npm run lint
+
+      # Component wiring and keyboard behavior; no browser, no API key.
+      - working-directory: frontend
+        run: npm test
 
       - working-directory: frontend
         run: npm run build
