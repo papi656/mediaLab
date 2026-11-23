@@ -7,6 +7,7 @@ export type ModelsResponse = components['schemas']['ModelsOut']
 export type GenerationInput = components['schemas']['GenerationIn']
 export type Usage = components['schemas']['UsageOut']
 export type JobList = components['schemas']['JobListOut']
+export type Me = components['schemas']['MeOut']
 
 export const TERMINAL = ['succeeded', 'failed', 'interrupted', 'cancelled'] as const
 export type JobStatus = Job['status']
@@ -48,16 +49,31 @@ function extractMessage(payload: unknown): string {
 
 async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   const isForm = init.body instanceof FormData
-  const response = await fetch(path, {
-    credentials: 'same-origin',
-    ...init,
-    headers: {
-      // The backend rejects cookie-authenticated mutations without this header.
-      'X-Requested-With': 'fetch',
-      ...(isForm ? {} : { 'Content-Type': 'application/json' }),
-      ...(init.headers ?? {}),
-    },
-  })
+  let response: Response
+  try {
+    response = await fetch(path, {
+      credentials: 'same-origin',
+      ...init,
+      headers: {
+        // The backend rejects cookie-authenticated mutations without this header.
+        'X-Requested-With': 'fetch',
+        ...(isForm ? {} : { 'Content-Type': 'application/json' }),
+        ...(init.headers ?? {}),
+      },
+    })
+  } catch (cause) {
+    // Behind Cloudflare Access an expired edge session is not a JSON error: the edge
+    // 302s to <team>.cloudflareaccess.com, the browser follows that cross-origin
+    // redirect, and the missing CORS headers make fetch reject with a TypeError.
+    // JavaScript cannot renew that session — only a top-level navigation can — so
+    // say so instead of surfacing "Request failed".
+    if (cause instanceof TypeError) {
+      throw new ApiError(0, {
+        detail: 'Signed out at the network edge. Reload the page to sign in again.',
+      })
+    }
+    throw cause
+  }
 
   if (response.status === 204) return undefined as T
 
@@ -68,7 +84,7 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
 }
 
 export const api = {
-  me: () => request<{ authenticated: boolean }>('/api/auth/me'),
+  me: () => request<Me>('/api/auth/me'),
 
   login: (password: string) =>
     request<void>('/api/auth/login', {

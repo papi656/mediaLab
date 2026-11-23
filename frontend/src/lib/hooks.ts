@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 
-import { api, isTerminal, type GenerationInput, type Job } from './api'
+import { api, isTerminal, type GenerationInput, type Job, type Me } from './api'
 
 export const queryKeys = {
   me: ['me'] as const,
@@ -61,8 +61,17 @@ export function useLogout() {
   return useMutation({
     mutationFn: api.logout,
     onSuccess: () => {
+      const me = client.getQueryData<Me>(queryKeys.me)
       client.clear()
-      client.setQueryData(queryKeys.me, { authenticated: false })
+      client.setQueryData<Me>(queryKeys.me, {
+        authenticated: false,
+        access_enabled: me?.access_enabled ?? false,
+      })
+      // Cloudflare Access keeps its own `CF_Authorization` cookie, which JavaScript
+      // cannot clear. Its logout endpoint is the only way to end that session, so
+      // without this the button would clear only the app cookie and the next page
+      // load would land on a login form that Access has already let through.
+      if (me?.access_enabled) window.location.assign('/cdn-cgi/access/logout')
     },
   })
 }

@@ -67,6 +67,11 @@ class Settings(BaseSettings):
     # by accident.
     cookie_secure: bool | None = None
     enable_docs: bool = False
+    # Cloudflare Access fronts the hostname (D14). Nothing in the app trusts the edge
+    # — `Cf-Access-Jwt-Assertion` is never read, because a loopback caller can send it
+    # too. This flag exists only so the SPA knows its "Log out" button must also end
+    # the Access session, which JavaScript cannot do by clearing a cookie.
+    access_enabled: bool = False
 
     # --- cost / limits --------------------------------------------------
     daily_budget_usd: float | None = None
@@ -103,6 +108,7 @@ class Settings(BaseSettings):
         "max_reference_bytes",
         "storage_watermark_pct",
         "enable_docs",
+        "access_enabled",
         "max_n_hard_cap",
         "job_timeout_seconds",
         "soft_delete_retention_days",

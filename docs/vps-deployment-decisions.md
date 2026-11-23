@@ -1,10 +1,10 @@
 # mediaLab — VPS deployment decisions (Coolify)
 
-**Status:** 12 decisions, 3 open questions, 6 closed questions. **D1–D10 and D12 are
+**Status:** 13 decisions, 2 open questions, 7 closed questions. **D1–D10 and D12–D14 are
 implemented and verified locally**; D11 is decided with its interruption test still
 unrun. What remains is VPS-side by nature: Q1 (the Docker gateway), Q2 (a backup
 bucket), Q3 (the budget number), and the runbook checks that need a live host.
-**Date:** 2026-11-05 (D4/D9 and the ingress rewrite: 2026-11-15 — 2026-11-16)
+**Date:** 2026-11-05 (D4/D9 and the ingress rewrite: 2026-11-15 — 2026-11-16; D14: 2026-11-18)
 **Scope:** everything standing between `main` and a real deploy on a VPS managed by
 Coolify, reached through a Cloudflare Tunnel. Functional correctness is *not* in
 question: the built image was run locally, and login → generate → `succeeded` worked
@@ -116,10 +116,12 @@ drill with a real bucket) stay in runbook §6.8 and §8.2.
 | D11 | Single replica, `--workers 1`; deploys interrupt in-flight jobs (accepted v1 cost) | decided, runbook §4 |
 | D12 | Ingress is a **Cloudflare Tunnel** (host connector, ingress table in git), not Traefik | ✅ done |
 | D13 | Security headers (HSTS, CSP, nosniff, no-referrer, frame-deny) on every response | ✅ done |
+| D14 | **Cloudflare Access** fronts the hostname; the app password stays as the inner gate | ✅ app side done, runbook §5 |
 | Q1 | The Docker **gateway** address in front of the container (feeds `FORWARDED_ALLOW_IPS`) | **open** (needs the VPS) |
 | Q2 | Backup target and retention (B2 / S3 / other) | **open** |
 | Q3 | `DAILY_BUDGET_USD` value | **open** |
 | Q4 | Cloudflare proxy mode (proxied vs DNS-only) | **closed** — a tunnel forces proxied; see D12 |
+| Q5 | Cloudflare Access in front of the hostname | **closed — yes**, with the app password kept behind it; see D14 |
 
 ---
 
@@ -666,6 +668,68 @@ test.
 
 ---
 
+### D14 — Cloudflare Access in front of the hostname, password kept behind it
+
+**Problem.** The only credential was one shared password: no second factor, and no
+revocation short of rotating `SESSION_SECRET` (§2). D12 called Access "the optional
+upgrade"; it is now decided, and the shape it is decided *in* matters, because the
+obvious reading — "Access is the login now, delete the password" — is wrong twice over.
+
+**Decision.** Access protects the hostname; the app keeps `POST /api/auth/login`.
+
+- **Access is the outer gate**: MFA, a real identity, and instant revocation at the edge,
+  with no new application code.
+- **The app keeps its password** because Access does not see everything the app must
+  guard. The app's port is published on **loopback** (D1): a Coolify health probe, a shell
+  on the VPS, or a future sibling hostname on the same tunnel never traverses the edge.
+  App auth is the layer that does not care where a request came from, and it is what
+  enforces the `X-Requested-With` CSRF header, the `__Host-` cookie and the login limiter.
+- **`Cf-Access-Jwt-Assertion` is never read.** Going Access-only would mean verifying
+  that JWT against the team's JWKS — not checking that the header exists — and it would
+  make one dashboard mistake (a `Bypass` policy, or a hostname added to the tunnel with
+  no Access app) a fully public app.
+- **Two independent gates is the point.** The tunnel credentials file is a bearer secret
+  for *every* hostname on the tunnel (D12), so the edge alone is one mistake away from
+  open. This is the same argument that made D12 prefer a tunnel over a hand-rolled proxy.
+
+**Consequences.**
+
+- **It is two logins.** Accepted, and cheap in practice: set the Access session to one week
+  and the app cookie is already there when you come back.
+- **Effective session = `min(SESSION_DAYS, Access session)`.** Access's 24 h default would
+  silently cap the 7-day cookie, so runbook §5 sets the app session to a week.
+- **Programmatic access needs a service token.** Every `curl` in runbook §6 and any uptime
+  monitor must send `CF-Access-Client-Id`/`CF-Access-Client-Secret`, or it gets a `302` to
+  `*.cloudflareaccess.com` instead of a response.
+- **Health checks stay on loopback.** The image's `HEALTHCHECK` calls
+  `127.0.0.1:8000/health` inside the container, so it is unaffected; a Coolify probe
+  against the public hostname would get the `302` and mark a healthy container unhealthy.
+- **`/api/*` never gets a `Bypass` policy.** The SPA is same-origin, so its `fetch` calls
+  carry `CF_Authorization` automatically and need no hole in the gate.
+- **"Log out" now ends two sessions.** The app cookie is cleared server-side; the edge
+  cookie cannot be, so `useLogout` navigates to `/cdn-cgi/access/logout` when
+  `ACCESS_ENABLED=1`. Without that, logging out and reloading lands on a login form that
+  Access has already let through.
+- **An expired Access session presents as a network error.** The edge answers with a
+  cross-origin `302` the browser cannot read, so `fetch` rejects with a `TypeError`
+  instead of a JSON error; `request()` converts it to one honest message.
+- **Two dashboard settings fail quietly, so they are steps, not footnotes.** Access's
+  24 h default session silently caps `SESSION_DAYS=7` (a reload the next day is the only
+  symptom); a Coolify health check pointed at the public hostname gets the `302` and
+  restarts a healthy container in a loop. Both are recorded as explicit items in runbook
+  §4 and §5.2 and in §7 step 8, because neither is expressible in this repo.
+- Free-plan limits are irrelevant: 50 Access users, 100 MB request bodies (versus
+  `MAX_UPLOAD_MB=10`).
+
+**Verify.** Runbook §6.11 from off-host and **without** a service token:
+`https://medialab.papi656.com/api/auth/me` returns `302` to `papi656.cloudflareaccess.com`,
+not `{"authenticated":false}` — a `200` there means the Access app is missing or has a
+`Bypass` policy. §6.3 then confirms the app cookie is still `__Host-` + `Secure` with
+Access in front rather than instead. `tests/integration/test_ingress_hardening.py` pins
+`access_enabled` in `/api/auth/me`; `ACCESS_ENABLED=1` is the only switch.
+
+---
+
 ## 2. Clarified context — do not re-ask
 
 Settled before or during this review. Reopening any of these is a different conversation
@@ -732,6 +796,20 @@ than "host it on a VPS".
 - One shared password → one HS256 JWT cookie, 7 days, stateless.
 - **No revocation.** Logout clears the browser cookie; a copied token stays valid until
   `exp`. Rotating `SESSION_SECRET` is the only global logout.
+- **Cloudflare Access sits in front of the app (D14).** Two gates, deliberately: the edge
+  gives MFA and instant revocation, the app password guards what the edge never sees.
+  The app's port is published on loopback, so a health probe, a shell on the VPS or a
+  future sibling hostname on the same tunnel never traverses the edge at all.
+- **`Cf-Access-Jwt-Assertion` is never trusted.** A header only the edge can set is still
+  a header a loopback caller can set. "Access-only" would require verifying that JWT
+  against the team's JWKS; a header-presence check would be a forgeable auth bypass.
+- **Logout ends both sessions, in order.** The app clears its cookie, then the SPA
+  navigates to `/cdn-cgi/access/logout` when `ACCESS_ENABLED=1`: `CF_Authorization` is
+  edge-set and cannot be cleared from JavaScript.
+- **An expired Access session looks like a network failure.** The edge 302s to
+  `<team>.cloudflareaccess.com`, the browser follows it cross-origin, and the missing CORS
+  headers make `fetch` reject with a `TypeError` — `request()` turns that into "reload to
+  sign in again" rather than "Request failed".
 - CSRF is `SameSite=Lax` plus a required `X-Requested-With: fetch` header on mutations.
   There are no CSRF tokens and none are planned.
 - The login limiter is in-memory, per-IP, 5 failures / 15 min, cleared by a restart.
@@ -777,8 +855,9 @@ the corresponding §1 row, and say so here rather than re-litigating it.
 | D11 ◐ | `Dockerfile`, runbook §4 | replica/zero-downtime off documented; interruption test still pending |
 | D12 ✅ | `deploy/cloudflared/config.yml`, `docs/vps-runbook.md` | host connector, ingress table in git |
 | D13 ✅ | `main.py`, `tests/integration/test_ingress_hardening.py`, `frontend/index.html` | one middleware for HSTS + CSP + nosniff + no-referrer + frame-deny; SPA title |
+| D14 ✅ | `config.py`, `schemas.py`, `routers/auth.py`, `frontend/src/lib/{api,hooks}.ts`, runbook §5–§6 | `ACCESS_ENABLED`, `/api/auth/me` reports it, logout hands the browser to `/cdn-cgi/access/logout`, network failures speak Access; the Access app itself is a dashboard step |
 
-Tests that now hold these decisions down (125 pass, 4 deselected):
+Tests that now hold these decisions down (129 pass, 4 deselected):
 
 - `test_config.py`: openrouter without a budget → `ValueError`; `FORWARDED_ALLOW_IPS` of
   `*`, `172.17.0.1, *`, or `" , "` → `ValueError`; cookie security follows the provider;
@@ -814,6 +893,7 @@ STORAGE_WATERMARK_PCT=85                  (D4 — 507 for new work above this fi
 FORWARDED_ALLOW_IPS=<Q1 gateway>          ⚠  (D2 — one address, never '*')
 COOKIE_SECURE=true
 ENABLE_DOCS=0
+ACCESS_ENABLED=1                          (D14 — logout also ends the Access session)
 MAX_N_HARD_CAP=4
 JOB_TIMEOUT_SECONDS=120
 SOFT_DELETE_RETENTION_DAYS=7
@@ -843,10 +923,12 @@ bcrypt hash is the only credential.
   TLS ends at the edge, the Free plan caps request bodies at 100 MB (irrelevant at
   `MAX_UPLOAD_MB=10`), and the origin is plain HTTP, which is exactly why D3 stopped
   reading `X-Forwarded-Proto`.
-- **Q5 — Cloudflare Access in front of the hostname?** Recommended but undecided: it adds
-  MFA and instant revocation to a service whose only credential is one shared password
-  with no logout-everywhere. It also means two logins unless the app's own password is
-  kept deliberately as the second layer. Needs a policy email/provider choice, not code.
+- ~~**Q5 — Cloudflare Access in front of the hostname?**~~ **Closed by D14 — yes, with the
+  app password kept behind it.** Access adds MFA and instant revocation in front of a
+  service whose only credential had neither, and the app keeps its own gate because the
+  edge never sees loopback traffic (a health probe, a shell, a sibling hostname). Cost: a
+  second sign-in, once per Access session. What is left is a dashboard action, not code:
+  the app, the policy and the service token (runbook §5.2).
 
 ## 7. Deploy sequence
 
@@ -871,10 +953,24 @@ Ordered so that each step's verification is meaningful before the next step runs
    restored is a hypothesis.
 7. **Flip to `PROVIDER=openrouter`** (runbook §7), one cheap generation, then D11's
    interruption test: start a job, redeploy, confirm `interrupted` + Retry works.
-8. Optional: **Cloudflare Access** (Q5), then re-run §6.3 — the cookie should still be
-   `__Host-` and `Secure`, with Access in front rather than instead.
+8. **Cloudflare Access on** (D14, runbook §5.2, before handing the hostname to anyone):
+   self-hosted app on `medialab.papi656.com`, policy = your address only, and a service
+   token for the §6 curls. Two settings have to be set by hand because they live only in
+   dashboards and **fail quietly**:
+   - **Access session duration = 1 week.** Access's 24 h default silently caps
+     `SESSION_DAYS=7`, so the app cookie would outlive the edge session and the 7-day
+     value would never be the binding limit — you would just get re-prompted daily.
+   - **Coolify's health check stays off the public hostname.** Once Access is in front,
+     that URL answers `302`; Coolify would mark a healthy container unhealthy and restart
+     it in a loop. Keep the image's `HEALTHCHECK` (it probes
+     `http://127.0.0.1:8000/health` inside the container), or an HTTP check against that
+     same loopback address — never `medialab.papi656.com` (runbook §4).
+
+   Then re-run §6.3 (cookie still `__Host-` + `Secure`, with Access in front rather than
+   instead) and §6.11 (`302` without a token, not `200`).
 
 Until step 7 the deployment is a `fake`-provider staging environment that costs nothing.
+Access makes the staging environment private; it does not make it production.
 
 ## 8. Repo state at the time of writing
 
@@ -920,6 +1016,9 @@ Updated 2026-11-16, after D4 and D9 landed.
   restore must never overwrite the code that performs it.
 - **The container publishes on loopback**, so a local `docker compose up` is reachable at
   `http://127.0.0.1:8000` and from nowhere else. That is the production shape too.
+- **`ACCESS_ENABLED` is a report, not a trust decision.** It only tells the SPA that
+  logging out must also end the Cloudflare Access session (D14); the server never reads
+  `Cf-Access-Jwt-Assertion`, so a forged header buys nothing.
 - The catalogue's `generated_at` is still `2026-11-02`. No action; noted so a
   stale-catalogue report is not mistaken for a bug.
 
@@ -927,6 +1026,7 @@ Updated 2026-11-16, after D4 and D9 landed.
 
 | Date | Change |
 | --- | --- |
+| 2026-11-18 | **D14 added — Cloudflare Access is decided, and the password stays.** Q5 closed. The app side is `ACCESS_ENABLED` (`config.py`), reported by `/api/auth/me` so the SPA knows logout must also end the edge session, a `useLogout` handoff to `/cdn-cgi/access/logout`, and `request()` translating a cross-origin Access redirect (a `TypeError`) into "reload to sign in again". Runbook §5.2 documents the Access app, policy, session duration and service token, and calls out the two settings that exist only in dashboards and fail quietly — the **1-week session** (the 24 h default silently caps `SESSION_DAYS=7`) and **Coolify's health check staying off the public hostname** (it would get the `302` and restart a healthy container); §6 now presents that token on every command and adds §6.11 (anonymous is a `302`) and §6.12 (logout). The decision not taken — Access-only auth — is recorded in D14 with why: the port is on loopback, and a header check without JWKS verification is a forgeable bypass. |
 | 2026-11-17 | **D13 added; CI made runnable.** One middleware now sets HSTS, a same-origin CSP, `nosniff`, `no-referrer`, `frame-ancestors 'none'` and a `Permissions-Policy` on every response (verified in Chrome through login and a generation with zero violations; the `507` toast was reproduced on the way). Two CI defects that would have failed the first push were fixed: the `alembic` job ran against a `DATA_DIR` that did not exist (SQLite: `unable to open database file`), and the Docker job bind-mounted a runner-owned directory into a uid-10001 container, so `/health` would have reported `database:false` on Linux (Docker Desktop hides this by remapping ownership). Also: the SPA `<title>` is no longer "frontend". |
 | 2026-11-16 | **D4 and D9 implemented — the last two code gaps.** D4: `MAX_UPLOAD_MB=10`, `MAX_REFERENCE_BYTES` (40 MiB per job, enforced in `routers/generations.py` because it is a fact about stored bytes, not a model capability), `STORAGE_WATERMARK_PCT=85` with a `507` body carrying the current fill level, in `app/limits.py`; uploads guard before reading the body; **retry now runs the same dispatch guards as create**, closing a daily-budget bypass (pinned by a test); a missing reference *file* now fails as `missing_reference_asset_ids`. D9: `scripts/backup.sh` (SQLite online backup → `integrity_check` → one restic snapshot of db + assets, 7d/4w/3m, weekly prune) and `scripts/restore.sh` (restores into a `/data`-shaped dir, refuses to overwrite an existing db), with systemd units in `deploy/systemd/`. Verified locally against a real restic 0.19.1 repository: restore sha256 identical, integrity ok. Also added CI (`.github/workflows/ci.yml`: backend lint+format+pytest+`alembic check`, frontend typecheck+lint+build, Docker build + boot/smoke). Measurements in §0.2. |
 | 2026-11-05 | Created. Baseline verified against a real build; D1–D11 recorded; §2 context and §3 answers added after review, so the same questions are not asked twice. |

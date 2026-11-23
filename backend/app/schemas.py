@@ -14,6 +14,9 @@ class LoginIn(BaseModel):
 
 class MeOut(BaseModel):
     authenticated: bool
+    # Mirrors `Settings.access_enabled` (D14): the SPA uses it to decide whether
+    # logging out also has to end the Cloudflare Access session.
+    access_enabled: bool = False
 
 
 class ModelOut(BaseModel):

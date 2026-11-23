@@ -384,6 +384,11 @@ export interface components {
         MeOut: {
             /** Authenticated */
             authenticated: boolean;
+            /**
+             * Access Enabled
+             * @default false
+             */
+            access_enabled: boolean;
         };
         /** ModelOut */
         ModelOut: {

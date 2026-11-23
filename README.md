@@ -82,9 +82,18 @@ instead of causing an outage.
    `FORWARDED_ALLOW_IPS` must be the Docker gateway in front of the container (never `*`),
    `RUN_MIGRATIONS_ON_START=0` because the pre-deployment step migrates, and
    `DAILY_BUDGET_USD` is mandatory once `PROVIDER=openrouter`.
-4. Verify with runbook §6 — especially the rotating-`X-Forwarded-For` check, which is the
-   one that proves the login limiter is not bypassable.
-5. Install the backup (`scripts/backup.sh` + `deploy/systemd/medialab-backup.{service,timer}`)
+   `ACCESS_ENABLED=1` once the hostname has a Cloudflare Access app in front of it, so
+   "Log out" ends that session too (runbook §5.2).
+4. Put **Cloudflare Access** in front of the hostname (runbook §5.2): MFA and instant
+   revocation at the edge, with the app's own password kept behind it — the app's port is
+   on loopback, where the edge never reaches. Two dashboard settings fail quietly, so set
+   them deliberately: the Access **session duration to 1 week** (the 24 h default
+   silently caps `SESSION_DAYS=7`), and **Coolify's health check off the public
+   hostname** (Access answers `302`, so a healthy container would be restarted in a loop).
+5. Verify with runbook §6 — especially the rotating-`X-Forwarded-For` check, which is the
+   one that proves the login limiter is not bypassable, and §6.11, which proves Access is
+   actually in front (`302` without a service token, not `200`).
+6. Install the backup (`scripts/backup.sh` + `deploy/systemd/medialab-backup.{service,timer}`)
    and run the restore drill in runbook §8.2. A backup that has never been restored is a
    hypothesis, and `/data` is one SQLite file plus one directory.
 

@@ -37,13 +37,16 @@ def test_login_sets_httponly_cookie(client):
     cookie_header = response.headers["set-cookie"]
     assert "HttpOnly" in cookie_header
     assert "SameSite=lax" in cookie_header
-    assert client.get("/api/auth/me").json() == {"authenticated": True}
+    assert client.get("/api/auth/me").json() == {
+        "authenticated": True,
+        "access_enabled": False,
+    }
 
 
 def test_logout_clears_session(auth):
-    assert auth.get("/api/auth/me").json() == {"authenticated": True}
+    assert auth.get("/api/auth/me").json()["authenticated"] is True
     assert auth.post("/api/auth/logout").status_code == 204
-    assert auth.get("/api/auth/me").json() == {"authenticated": False}
+    assert auth.get("/api/auth/me").json()["authenticated"] is False
     assert auth.get("/api/models").status_code == 401
 
 

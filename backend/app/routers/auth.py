@@ -82,14 +82,15 @@ def me(request: Request) -> MeOut:
 
     from ..auth import decode_session_token
 
+    settings = request.app.state.settings
     token = read_session_token(request)
     if not token:
-        return MeOut(authenticated=False)
+        return MeOut(authenticated=False, access_enabled=settings.access_enabled)
     try:
-        decode_session_token(token, request.app.state.settings)
+        decode_session_token(token, settings)
     except jwt.PyJWTError:
-        return MeOut(authenticated=False)
-    return MeOut(authenticated=True)
+        return MeOut(authenticated=False, access_enabled=settings.access_enabled)
+    return MeOut(authenticated=True, access_enabled=settings.access_enabled)
 
 
 @router.get("/health", response_model=HealthOut)

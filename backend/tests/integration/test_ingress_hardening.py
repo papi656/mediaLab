@@ -59,7 +59,9 @@ def test_secure_cookie_is_host_prefixed_and_secure(https_client):
 
 def test_secure_session_authenticates(https_client):
     assert https_client.post("/api/auth/login", json={"password": PASSWORD}).status_code == 204
-    assert https_client.get("/api/auth/me").json() == {"authenticated": True}
+    body = https_client.get("/api/auth/me").json()
+    assert body["authenticated"] is True
+    assert body["access_enabled"] is False  # unset unless Cloudflare Access is in front
     assert https_client.get("/api/models").status_code == 200
 
 
@@ -69,7 +71,7 @@ def test_logout_clears_both_cookie_shapes(https_client):
     cleared = response.headers.get_list("set-cookie")
     assert any(SECURE in item and "Max-Age=0" in item for item in cleared)
     assert any(INSECURE in item.split("=")[0] for item in cleared)
-    assert https_client.get("/api/auth/me").json() == {"authenticated": False}
+    assert https_client.get("/api/auth/me").json()["authenticated"] is False
 
 
 def test_a_legacy_unprefixed_cookie_still_authenticates(tmp_path):
@@ -79,7 +81,21 @@ def test_a_legacy_unprefixed_cookie_still_authenticates(tmp_path):
     token = create_session_token(settings)
     with TestClient(app, base_url="https://testserver") as client:
         response = client.get("/api/auth/me", headers={"cookie": f"{INSECURE}={token}"})
-        assert response.json() == {"authenticated": True}
+        assert response.json()["authenticated"] is True
+
+
+def test_access_enabled_is_reported_to_the_spa(tmp_path):
+    """D14: the SPA needs to know whether logging out must also end Access.
+
+    It is a report, not a trust decision: `Cf-Access-Jwt-Assertion` is still never
+    read, because a loopback caller can send that header as easily as the edge can.
+    """
+    app = create_app(_settings(tmp_path, access_enabled=True))
+    with TestClient(app, base_url="https://testserver") as client:
+        assert client.get("/api/auth/me").json() == {
+            "authenticated": False,
+            "access_enabled": True,
+        }
 
 
 def _request(cookie_header: str) -> Request:
