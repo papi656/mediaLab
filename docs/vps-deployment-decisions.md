@@ -4,7 +4,7 @@
 implemented and verified locally**; D11 is decided with its interruption test still
 unrun. What remains is VPS-side by nature: Q1 (the Docker gateway), Q2 (a backup
 bucket), Q3 (the budget number), and the runbook checks that need a live host.
-**Date:** 2026-11-05 (D4/D9 and the ingress rewrite: 2026-11-15 — 2026-11-16; D14: 2026-11-18)
+**Date:** 2026-11-05 (D4/D9 and the ingress rewrite: 2026-11-15 — 2026-11-16; D14: 2026-11-18; shared server-wide tunnel: 2026-12-11)
 **Scope:** everything standing between `main` and a real deploy on a VPS managed by
 Coolify, reached through a Cloudflare Tunnel. Functional correctness is *not* in
 question: the built image was run locally, and login → generate → `succeeded` worked
@@ -15,8 +15,8 @@ is closed and must not be re-asked; §3 lists questions answered in review; §7 
 order of work. If something in §2 needs to change, change it deliberately and update §1.
 
 **Companion docs:** `docs/superpowers/specs/2026-10-25-medialab-image-v1-design.md`
-(the design), `docs/vps-runbook.md` (the commands, in order), `deploy/cloudflared/config.yml`
-(the ingress table), `README.md` §Deploy.
+(the design), `docs/vps-runbook.md` (the commands, in order), `deploy/README.md`
+(the shared-tunnel route and loopback port map), `README.md` §Deploy.
 
 ---
 
@@ -114,7 +114,7 @@ drill with a real bucket) stay in runbook §6.8 and §8.2.
 | D9 | Nightly consistent SQLite backup + asset sync, off-host, with a restore drill | ✅ done (drill script verified locally; needs a bucket) |
 | D10 | `/api/docs` and `/api/openapi.json` are off unless `ENABLE_DOCS=1` | ✅ done |
 | D11 | Single replica, `--workers 1`; deploys interrupt in-flight jobs (accepted v1 cost) | decided, runbook §4 |
-| D12 | Ingress is a **Cloudflare Tunnel** (host connector, ingress table in git), not Traefik | ✅ done |
+| D12 | Ingress is the **server-wide Cloudflare Tunnel** (one Cloudflared resource, route in the dashboard), not Traefik | ✅ done |
 | D13 | Security headers (HSTS, CSP, nosniff, no-referrer, frame-deny) on every response | ✅ done |
 | D14 | **Cloudflare Access** fronts the hostname; the app password stays as the inner gate | ✅ app side done, runbook §5 |
 | Q1 | The Docker **gateway** address in front of the container (feeds `FORWARDED_ALLOW_IPS`) | **open** (needs the VPS) |
@@ -127,18 +127,19 @@ drill with a real bucket) stay in runbook §6.8 and §8.2.
 
 ### D1 — Nothing on the VPS answers the internet except the tunnel — ✅ done
 
-**Superseded in shape by D12.** The ingress is a tunnel connector on the host, not
-Traefik, so "*Ports Exposes* only" became a **loopback publish**: `127.0.0.1:8000:8000`.
-A connector running on the host cannot reach a port that exists only on a Docker
-network, so `expose:` would put the app out of reach.
+**Superseded in shape by D12.** The ingress is the shared tunnel connector on the host,
+not Traefik, so "*Ports Exposes* only" became a **loopback publish**:
+`127.0.0.1:4480:8000`. A host-network connector cannot reach a port that exists only on a
+Docker network, so `expose:` would put the app out of reach. `4480` is this app's
+allocation in the server-wide port map; `8000` is Coolify's own dashboard on the host.
 
-**Problem (unchanged).** Publishing `8000:8000` on a VPS makes the app answer plaintext
+**Problem (unchanged).** Publishing `4480:8000` on a VPS makes the app answer plaintext
 in parallel with whatever TLS front-end exists — the login password and the session
 token one `curl` away — and lets every proxy-trust assumption in D2/D3 be sidestepped by
 talking to the origin directly.
 
 **Decision.** `docker-compose.yml` binds the published port to `127.0.0.1`. In Coolify the
-app has *Ports Mappings* `127.0.0.1:8000:8000` and **no domain**, so no Traefik router and
+app has *Ports Mappings* `127.0.0.1:4480:8000` and **no domain**, so no Traefik router and
 no ACME certificate exist for it. The only listener the internet sees is Cloudflare's.
 
 **Consequences.** No nginx, no CORS, no certificate code in the repo. TLS terminates
@@ -146,7 +147,7 @@ outside the VPS, so the app sees plain HTTP and must not infer `Secure` from the
 (D3). Because the last hop is host → Docker NAT, the container's peer is the bridge
 gateway rather than `127.0.0.1` (D2, Q1).
 
-**Verify.** From off-host, `nc -z <vps-ip> 80`, `443` and `8000` all fail (runbook §6.2);
+**Verify.** From off-host, `nc -z <vps-ip> 80`, `443` and `4480` all fail (runbook §6.2);
 `curl -sSI https://<domain>/health` returns `200` with `strict-transport-security`.
 
 ---
@@ -589,16 +590,21 @@ DNS existed), and — the deciding factor — leaves TLS and routing split acros
 configurations (Coolify labels and the app) with no second factor anywhere in front of a
 single shared password.
 
-**Decision.** A `cloudflared` connector runs as a **host systemd service**. Each app is
-published on its own **loopback** port; the connector maps a hostname to it.
+**Decision.** One **server-wide** tunnel with one connector, run as a Coolify
+**Cloudflared** resource (`network_mode: host`, `TUNNEL_TOKEN` secret). Each app is
+published on its own **loopback** port; the connector maps a hostname to it. Ingress is
+**dashboard-managed**: this repo runs no connector and has no ingress config file.
 
-- **One connector, one tunnel, N hostnames.** Adding a service is one `ingress` rule plus
-  one DNS route, not another cert, proxy or port.
-- **The ingress table is in git** (`deploy/cloudflared/config.yml`) in locally-managed
-  mode, for the same reason the model catalogue is a committed JSON: a route change is a
-  reviewable diff and a bad one is one `git revert` away. The dashboard-managed (token)
-  mode is the alternative; pick one, because two sources of truth for ingress is the
-  failure this document exists to prevent.
+- **One connector, one tunnel, N hostnames.** Adding a service is one route in the
+  Cloudflare dashboard, not another cert, proxy, connector or port. A second connector is
+  actively wrong: Cloudflare treats connectors on one tunnel as interchangeable replicas,
+  so it would produce random `502`s rather than a clean error.
+- **The route table is a dashboard entry**, not a file in git. This is the one place the
+  earlier locally-managed shape (`deploy/cloudflared/config.yml`, copied to
+  `/etc/cloudflared/`, host systemd unit) was replaced: two sources of truth for ingress
+  is the failure this document exists to prevent, so the config file was deleted rather
+  than left to drift. `deploy/README.md` records the port map and the exact route fields
+  so the dashboard entry is still reviewable.
 - **No inbound port on the VPS at all**, so D1's verification becomes trivial and D2's
   spoof surface shrinks to "who can reach loopback".
 - **No Traefik router and no Coolify domain** for this app. Traefik would either need TLS
@@ -610,12 +616,12 @@ published on its own **loopback** port; the connector maps a hostname to it.
 
 **Consequences.**
 
-- The connector becomes a component on the critical path: it must restart (`unless-stopped`
-  via the systemd unit), and "container running but tunnel disconnected" is a distinct
-  failure that `/health` cannot see — check `journalctl -u cloudflared` for
-  `Registered tunnel connection`.
-- The tunnel's credentials file (`/etc/cloudflared/<UUID>.json`) is a bearer secret for
-  **every** hostname on that tunnel. `chmod 600`, and record it beside the OpenRouter key.
+- The connector becomes a component on the critical path: it must be running
+  (`unless-stopped` on the Coolify resource), and "container running but tunnel
+  disconnected" is a distinct failure that `/health` cannot see — check the Cloudflared
+  resource's logs for `Registered tunnel connection`.
+- The tunnel token is a bearer secret for **every** hostname on that tunnel. It lives in
+  the Coolify resource's secret env vars, never in a repo and never in a committed file.
 - A second proxy now sits in the path (edge → connector → app). Nothing in the app may
   assume a header Cloudflare rewrites; the only trusted peer is the local hop (D2).
 - Cloudflare's Free plan caps request bodies at 100 MB even through a tunnel — irrelevant
@@ -623,7 +629,7 @@ published on its own **loopback** port; the connector maps a hostname to it.
 - Proxied is forced: a tunnel hostname cannot be DNS-only, which closes Q4.
 
 **Verify.** Runbook §6: `200` from `https://<domain>/health` through the edge;
-`nc -z <vps-ip> 80|443|8000` all fail from off-host; `journalctl -u cloudflared` shows
+`nc -z <vps-ip> 80|443|4480` all fail from off-host; the Cloudflared resource's logs show
 registered connections; `docker exec <c> id` is `uid=10001`.
 
 ---
@@ -688,9 +694,8 @@ obvious reading — "Access is the login now, delete the password" — is wrong 
   that JWT against the team's JWKS — not checking that the header exists — and it would
   make one dashboard mistake (a `Bypass` policy, or a hostname added to the tunnel with
   no Access app) a fully public app.
-- **Two independent gates is the point.** The tunnel credentials file is a bearer secret
-  for *every* hostname on the tunnel (D12), so the edge alone is one mistake away from
-  open. This is the same argument that made D12 prefer a tunnel over a hand-rolled proxy.
+- **Two independent gates is the point.** The tunnel token is a bearer secret for
+  *every* hostname on the tunnel (D12), so the edge alone is one mistake away from open. This is the same argument that made D12 prefer a tunnel over a hand-rolled proxy.
 
 **Consequences.**
 
@@ -853,7 +858,7 @@ the corresponding §1 row, and say so here rather than re-litigating it.
 | D9 ✅ | `scripts/backup.sh`, `scripts/restore.sh`, `deploy/systemd/medialab-backup*`, `deploy/medialab-backup.env.example` | SQLite online backup + integrity check + restic snapshot (7d/4w/3m), weekly prune, restore drill |
 | D10 ✅ | `main.py`, `config.py` | `ENABLE_DOCS` |
 | D11 ◐ | `Dockerfile`, runbook §4 | replica/zero-downtime off documented; interruption test still pending |
-| D12 ✅ | `deploy/cloudflared/config.yml`, `docs/vps-runbook.md` | host connector, ingress table in git |
+| D12 ✅ | `docker-compose.yml`, `deploy/README.md`, `docs/vps-runbook.md` | shared Coolify connector, one dashboard route per app, loopback port map |
 | D13 ✅ | `main.py`, `tests/integration/test_ingress_hardening.py`, `frontend/index.html` | one middleware for HSTS + CSP + nosniff + no-referrer + frame-deny; SPA title |
 | D14 ✅ | `config.py`, `schemas.py`, `routers/auth.py`, `frontend/src/lib/{api,hooks}.ts`, runbook §5–§6 | `ACCESS_ENABLED`, `/api/auth/me` reports it, logout hands the browser to `/cdn-cgi/access/logout`, network failures speak Access; the Access app itself is a dashboard step |
 
@@ -937,9 +942,10 @@ Ordered so that each step's verification is meaningful before the next step runs
 1. ✅ **Landed**: D1–D10 and D12. Verified by `uv run pytest` (125 pass), `ruff check` /
    `ruff format --check`, `alembic check`, a `docker build`, and a real restic
    backup→restore round trip — not yet by a deploy.
-2. **Connector up** (runbook §1–§3): binary installed, tunnel created, DNS record routed,
-   `journalctl -u cloudflared` shows registered connections. No app required yet — the
-   ingress can be proven with `http_status:404`.
+2. **Shared tunnel healthy** (runbook §1–§3): the Cloudflared resource is running, the
+   tunnel shows Healthy in Networking → Tunnels, and `medialab.papi656.com` has one
+   Published-application route to `http://127.0.0.1:4480`. No app is required for the
+   route to exist, so it can be added before the container.
 3. **First deploy, `PROVIDER=fake`** (runbook §4): loopback port mapping, **no domain**,
    bind mount pre-chowned to 10001, env vars incl. `FORWARDED_ALLOW_IPS` = the gateway.
    Then run runbook §6.1–§6.6. The rotating-XFF check (§6.5) is the one that proves D2.
@@ -981,11 +987,11 @@ Updated 2026-11-16, after D4 and D9 landed.
 - **Implemented and reviewed here**: `FORWARDED_ALLOW_IPS` + `*` rejection, cookie
   hardening (`COOKIE_BASE`/`cookie_name`/`read_session_token`), `ENABLE_DOCS`, the
   mandatory budget, the non-root runtime stage, the loopback compose bind,
-  `deploy/cloudflared/config.yml`, `docs/vps-runbook.md`, the D4 caps
+  `deploy/README.md`, `docs/vps-runbook.md`, the D4 caps
   (`app/limits.py` + both routers) and the D9 backup/restore scripts.
 - **Committed as the deployable baseline**: everything above, the `e2e` marker in
   `backend/pyproject.toml`, the `backend/tests/e2e/` CDP suite, this document, the runbook
-  and `deploy/cloudflared/config.yml`. `main` now builds the image described in §0/§0.1 —
+  and `deploy/README.md`. `main` now builds the image described in §0/§0.1 —
   before that, deploying `main` shipped the root/`*`-trusted/published-port container.
   (This bullet used to say "uncommitted"; it was the most important item here, because a
   Coolify build reads git and nothing else.)
@@ -1015,7 +1021,7 @@ Updated 2026-11-16, after D4 and D9 landed.
 - **The backup runs from `/opt/medialab/scripts`**, not from `/srv/medialab/data` — a
   restore must never overwrite the code that performs it.
 - **The container publishes on loopback**, so a local `docker compose up` is reachable at
-  `http://127.0.0.1:8000` and from nowhere else. That is the production shape too.
+  `http://127.0.0.1:4480` and from nowhere else. That is the production shape too.
 - **`ACCESS_ENABLED` is a report, not a trust decision.** It only tells the SPA that
   logging out must also end the Cloudflare Access session (D14); the server never reads
   `Cf-Access-Jwt-Assertion`, so a forged header buys nothing.
@@ -1026,6 +1032,7 @@ Updated 2026-11-16, after D4 and D9 landed.
 
 | Date | Change |
 | --- | --- |
+| 2026-12-11 | **mediaLab joins the server-wide tunnel instead of owning one.** The locally-managed `deploy/cloudflared/config.yml` + host systemd connector were deleted; ingress is now the one dashboard-managed tunnel already on this server (Coolify Cloudflared resource, `TUNNEL_TOKEN`, `network_mode: host`). Deploying this app is one Published-application route, `medialab.papi656.com` → `http://127.0.0.1:4480`. The host loopback port moved from `8000` to `4480` because `8000` is Coolify's own dashboard and the bare loopback bind would have collided; the container still listens on `8000` internally. D12, D1, the runbook, README and `deploy/README.md` updated; the D1 verification now checks `4480`, since `8000` on the VPS is the Coolify panel and was never an app port. |
 | 2026-11-18 | **D14 added — Cloudflare Access is decided, and the password stays.** Q5 closed. The app side is `ACCESS_ENABLED` (`config.py`), reported by `/api/auth/me` so the SPA knows logout must also end the edge session, a `useLogout` handoff to `/cdn-cgi/access/logout`, and `request()` translating a cross-origin Access redirect (a `TypeError`) into "reload to sign in again". Runbook §5.2 documents the Access app, policy, session duration and service token, and calls out the two settings that exist only in dashboards and fail quietly — the **1-week session** (the 24 h default silently caps `SESSION_DAYS=7`) and **Coolify's health check staying off the public hostname** (it would get the `302` and restart a healthy container); §6 now presents that token on every command and adds §6.11 (anonymous is a `302`) and §6.12 (logout). The decision not taken — Access-only auth — is recorded in D14 with why: the port is on loopback, and a header check without JWKS verification is a forgeable bypass. |
 | 2026-11-17 | **D13 added; CI made runnable.** One middleware now sets HSTS, a same-origin CSP, `nosniff`, `no-referrer`, `frame-ancestors 'none'` and a `Permissions-Policy` on every response (verified in Chrome through login and a generation with zero violations; the `507` toast was reproduced on the way). Two CI defects that would have failed the first push were fixed: the `alembic` job ran against a `DATA_DIR` that did not exist (SQLite: `unable to open database file`), and the Docker job bind-mounted a runner-owned directory into a uid-10001 container, so `/health` would have reported `database:false` on Linux (Docker Desktop hides this by remapping ownership). Also: the SPA `<title>` is no longer "frontend". |
 | 2026-11-16 | **D4 and D9 implemented — the last two code gaps.** D4: `MAX_UPLOAD_MB=10`, `MAX_REFERENCE_BYTES` (40 MiB per job, enforced in `routers/generations.py` because it is a fact about stored bytes, not a model capability), `STORAGE_WATERMARK_PCT=85` with a `507` body carrying the current fill level, in `app/limits.py`; uploads guard before reading the body; **retry now runs the same dispatch guards as create**, closing a daily-budget bypass (pinned by a test); a missing reference *file* now fails as `missing_reference_asset_ids`. D9: `scripts/backup.sh` (SQLite online backup → `integrity_check` → one restic snapshot of db + assets, 7d/4w/3m, weekly prune) and `scripts/restore.sh` (restores into a `/data`-shaped dir, refuses to overwrite an existing db), with systemd units in `deploy/systemd/`. Verified locally against a real restic 0.19.1 repository: restore sha256 identical, integrity ok. Also added CI (`.github/workflows/ci.yml`: backend lint+format+pytest+`alembic check`, frontend typecheck+lint+build, Docker build + boot/smoke). Measurements in §0.2. |

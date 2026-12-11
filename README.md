@@ -66,18 +66,21 @@ errors, not first-request errors.
 
 Single container, single volume, one ingress. `Dockerfile` builds the SPA with Node and
 serves it from FastAPI, so there is no CORS and no nginx. The container is reached only
-through a Cloudflare Tunnel: **no inbound port on the VPS, no Let's Encrypt, no Traefik
-router for this app.**
+through the **server-wide shared Cloudflare Tunnel**: **no inbound port on the VPS, no
+Let's Encrypt, no Traefik router for this app, and no connector in this repo.**
 
-Run `docs/vps-runbook.md` in order. The short version:
+Run `docs/vps-runbook.md` in order, or `deploy/README.md` for the tunnel route. The short
+version:
 
-1. `cloudflared` connector on the host (systemd), one tunnel, ingress table in
-   `deploy/cloudflared/config.yml` → `http://127.0.0.1:8000`.
-2. In Coolify: Dockerfile build pack, *Ports Mappings* `127.0.0.1:8000:8000`, **no
+1. Add **one route** to the already-running shared tunnel: `medialab.papi656.com` →
+   `http://127.0.0.1:4480`. No connector is installed or started from this repo, and
+   there is no `config.yml` to copy — the ingress table is dashboard-managed.
+2. In Coolify: Dockerfile build pack, *Ports Mappings* `127.0.0.1:4480:8000`, **no
 domain**, bind mount `/srv/medialab/data:/data` pre-chowned to `10001:10001`, and
 *Pre-deployment Command* `alembic upgrade head` — the schema is migrated against the new
 image while the old container keeps serving, so a failing migration aborts the deploy
-instead of causing an outage.
+instead of causing an outage. Host port `4480` is this app's allocation; `8000` is
+Coolify's own dashboard on the VPS and must not be reused.
 3. Env vars from `backend/.env.example`, set in the Coolify UI — not a committed `.env`.
    `FORWARDED_ALLOW_IPS` must be the Docker gateway in front of the container (never `*`),
    `RUN_MIGRATIONS_ON_START=0` because the pre-deployment step migrates, and
@@ -180,7 +183,7 @@ scripts/
   backup.sh            SQLite online backup + restic snapshot (systemd timer)
   restore.sh           restore a snapshot into a /data-shaped dir; refuses a live volume
 deploy/
-  cloudflared/config.yml       ingress table, in git
+  README.md                    shared-tunnel route, loopback port map, verification
   systemd/medialab-backup*     daily backup + weekly prune
   medialab-backup.env.example  restic/B2 credentials template
 frontend/src/

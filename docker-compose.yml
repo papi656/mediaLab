@@ -1,6 +1,20 @@
 # Local development only. Production runs on Coolify with env vars set in its UI
-# (docs/vps-deployment-decisions.md, D8) and is reached through the Cloudflare
-# Tunnel (D12), never through a published container port.
+# (docs/vps-deployment-decisions.md, D8) and is reached through the **one
+# server-wide Cloudflare Tunnel** (D12), never through a published container port.
+#
+# This app runs NO connector of its own. The shared connector is a separate
+# Coolify "Cloudflared" resource on `network_mode: host`; its route points at
+# this app's loopback port. Adding this app is one route in the Cloudflare
+# dashboard — see deploy/README.md.
+#
+# Traffic path:
+#   visitor -> Cloudflare edge -> Access policy (D14) -> shared cloudflared
+#        -> 127.0.0.1:4480 -> medialab:8000
+#
+# 4480 is this app's allocation in the server-wide loopback port map:
+#   4478 fisheries, 4479 knowledgeBase, 4480 mediaLab.
+# Do NOT reuse 8000: that is Coolify's own dashboard on the host, and binding
+# loopback 8000 would collide with it.
 services:
   medialab:
     build: .
@@ -9,12 +23,14 @@ services:
     environment:
       DATA_DIR: /data
       STATIC_DIR: /app/static
-    # Loopback-only on purpose: the tunnel connector on the host dials 127.0.0.1.
-    # There is no host-level port for the internet to reach, which is the whole
-    # point of D1 — and it is also why the container sees its peer as the Docker
-    # gateway rather than 127.0.0.1 (see FORWARDED_ALLOW_IPS).
+    # Loopback-only on purpose: the shared tunnel connector on the host dials
+    # 127.0.0.1. There is no host-level port for the internet to reach, which is
+    # the whole point of D1 — and it is also why the container sees its peer as
+    # the Docker gateway rather than 127.0.0.1 (see FORWARDED_ALLOW_IPS).
+    # NEVER drop the `127.0.0.1:` prefix: a bare "4480:8000" binds every
+    # interface and reopens the bypass.
     ports:
-      - "127.0.0.1:${MEDIALAB_PORT:-8000}:8000"
+      - "127.0.0.1:${MEDIALAB_PORT:-4480}:8000"
     volumes:
       - medialab-data:/data
 

@@ -8,79 +8,79 @@ this file has been executed against the VPS yet. Verification steps say what the
 app in front of the hostname; §6 assumes its service token is exported; §6.11 is the check
 that proves the gate is real.
 
-**Shape:** one tunnel connector on the host, one ingress rule per service, each app
-published on `127.0.0.1:<port>` only.
+**Shape:** one **server-wide** tunnel and one connector, one route per service, each app
+published on `127.0.0.1:<port>` only. This repo adds a route and a loopback port — it runs
+no connector and carries no ingress config file.
 
 ```
-visitor ──TLS──▶ Cloudflare edge ──▶ Access policy (D14) ──tunnel──▶ cloudflared (host, systemd)
-                no session → 302 to                                   │ http://127.0.0.1:8000
-                <team>.cloudflareaccess.com                           ▼
-                                                              docker NAT (peer = bridge gateway)
-                                                                      ▼
-                                                             mediaLab (uid 10001, /data bind mount)
+visitor ──TLS──▶ Cloudflare edge ──▶ Access policy (D14) ──▶ shared cloudflared
+                no session → 302 to                          (Coolify resource, host network)
+                <team>.cloudflareaccess.com                        │ http://127.0.0.1:4480
+                                                                   ▼
+                                                          docker NAT (peer = bridge gateway)
+                                                                   ▼
+                                                         mediaLab (uid 10001, /data bind mount)
 ```
 
 Nothing listens on the VPS's public 80/443. There is no Traefik domain for this app and
-no Let's Encrypt certificate — the tunnel is the ingress, and it has no inbound port.
+no Let's Encrypt certificate — the shared tunnel is the ingress, and it has no inbound port.
 
 ---
 
 ## 1. Prerequisites
 
-- VPS shell, root or sudo.
+- The **shared tunnel already exists and is healthy.** One tunnel serves the whole server
+  and exactly one connector runs on it; adding a second connector makes Cloudflare treat
+  them as replicas and produces random `502`s. See `deploy/README.md`.
 - `papi656.com` on Cloudflare, and the zone's nameservers already delegated.
 - Coolify installed and reachable.
-- ~10 minutes; no downtime concerns because nothing is serving yet.
+- ~5 minutes; no downtime concerns because nothing is serving yet.
 
-Install the connector on the **host**, not in a container:
+If the shared tunnel does **not** exist yet, create it once **outside this repo** (fisheries
+`deploy/README.md` documents the same steps in full):
 
-```bash
-# Debian/Ubuntu, x86-64. Pick the matching .deb from
-# https://github.com/cloudflare/cloudflared/releases if the arch differs.
-curl -fL -o /tmp/cloudflared.deb \
-  https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64.deb
-sudo dpkg -i /tmp/cloudflared.deb
-cloudflared --version
+```
+Networking → Tunnels → Create a tunnel → Cloudflared   # name e.g. shared; copy the token
+Coolify → + New → Cloudflared → TUNNEL_TOKEN=<token>  # Secret; keep network_mode: host
 ```
 
-Why the host and not a container: the connector must survive Coolify deploys and Docker
-restarts (it is the thing that *serves* the app), and it must be the only client of the
-app's loopback port. A container that shares the app's network namespace would also work
-and would let `FORWARDED_ALLOW_IPS` stay `127.0.0.1`, but it couples the tunnel's life to
-one app's stack — the wrong shape once a second service exists.
+Then confirm Networking → Tunnels shows the tunnel **Healthy**. Do **not** install
+`cloudflared` on the host, do not `cloudflared service install`, and do not add a
+`cloudflared` service to this repo's `docker-compose.yml`: that was the old locally-managed
+shape, and a second connector is the failure this design avoids.
 
-## 2. Create the tunnel and the DNS record
+## 2. Add this app's route
 
-```bash
-cloudflared tunnel login                 # browser: authorise papi656.com, writes ~/.cloudflared/cert.pem
-cloudflared tunnel create medialab       # prints the UUID; writes ~/.cloudflared/<UUID>.json
-cloudflared tunnel list
-cloudflared tunnel route dns medialab medialab.papi656.com
-```
+Networking → Tunnels → the shared tunnel → Routes → **Add route → Published application**.
+(This UI has no "Public Hostname" tab any more; a public hostname is one kind of route.)
 
-`route dns` creates a **proxied** CNAME to `<UUID>.cfargotunnel.com`. Proxied is mandatory
-— the record points at the tunnel, not at the VPS, so the VPS IP is never published.
-That closes the old Q4 (proxied vs DNS-only): with a tunnel there is no DNS-only option.
+| Field | Value |
+| --- | --- |
+| Subdomain | `medialab` |
+| Domain | `papi656.com` |
+| Path | *(empty)* |
+| Service type | `HTTP` |
+| URL | `http://127.0.0.1:4480` |
 
-## 3. Install the config as a service
+Saving the route creates a DNS record of type **Tunnel** (a proxied CNAME to
+`<tunnel-id>.cfargotunnel.com`). If a same-named **A record** to the VPS IP already exists,
+delete it first: an A record sends traffic to Traefik, which has no router for this hostname
+and answers `503`. There is no `cloudflared tunnel route dns` step — the dashboard is the
+source of truth.
 
-```bash
-UUID=<the-uuid-from-step-2>
-sudo install -d -m 755 /etc/cloudflared
-sudo install -m 600 ~/.cloudflared/$UUID.json /etc/cloudflared/$UUID.json
-sudo cp deploy/cloudflared/config.yml /etc/cloudflared/config.yml
-sudo sed -i "s/REPLACE_WITH_TUNNEL_UUID/$UUID/g" /etc/cloudflared/config.yml
-sudo cloudflared service install          # reads /etc/cloudflared/config.yml
-sudo systemctl enable --now cloudflared
-sudo journalctl -u cloudflared -n 30 --no-pager | grep -i "Registered tunnel connection"
-```
+## 3. The loopback port
 
-Expect **four** `Registered tunnel connection` lines (one per edge). Fewer than four is
-still working; zero means it is not.
+The container listens on `8000` internally; the host publishes it on **4480** because
+`8000` is Coolify's own dashboard on this box. Each app gets its own port and its own route:
 
-The ingress table lives in `deploy/cloudflared/config.yml` and is copied here. Editing it
-on the host without copying it back to the repo is how the two drift — change the repo,
-then re-copy and `sudo systemctl restart cloudflared`.
+| App (hostname) | Host loopback port | Repo |
+| --- | --- | --- |
+| fisheries (`machli.papi656.com`) | `127.0.0.1:4478` | fisheries |
+| knowledgeBase | `127.0.0.1:4479` | knowledgeBase |
+| mediaLab (`medialab.papi656.com`) | `127.0.0.1:4480` | this repo |
+
+`docker-compose.yml` defaults to `127.0.0.1:${MEDIALAB_PORT:-4480}:8000`. Never drop the
+`127.0.0.1:` prefix — a bare `4480:8000` binds all interfaces and reopens the bypass.
 
 ## 4. Coolify: the app container
 
@@ -89,7 +89,7 @@ Create the app from this repo, **Dockerfile build pack**, and set:
 | Setting | Value | Why |
 | --- | --- | --- |
 | Ports Exposes | `8000` | container port, for the Docker network only |
-| Ports Mappings | `127.0.0.1:8000:8000` | the connector dials loopback; the internet cannot reach it |
+| Ports Mappings | `127.0.0.1:4480:8000` | the shared connector dials loopback; the internet cannot reach it. `4480` is this app's host-side allocation (§3); the container stays on `8000` |
 | Domains | **none** | a Coolify domain would re-create a second ingress and a TLS redirect loop |
 | Pre-deployment Command | `alembic upgrade head` | the schema is migrated against the **new** image with `/data` mounted, while the old container still serves, so a failing migration aborts the deploy instead of causing an outage (D7) |
 | Persistent Storage | bind `/srv/medialab/data` → `/data` | survives `docker compose down -v` |
@@ -145,7 +145,8 @@ fields), so a half-filled Coolify form still boots.
 
 ### Find `FORWARDED_ALLOW_IPS`
 
-The connector runs on the host, so its connection to `127.0.0.1:8000` is NATed by Docker,
+The connector runs on the host (the Coolify Cloudflared resource), so its connection to
+`127.0.0.1:4480` is NATed by Docker,
 and the container sees the **bridge gateway** as the peer — not `127.0.0.1`. Measured:
 `172.17.0.1` on the default bridge, `10.77.0.1` for a network with subnet `10.77.0.0/16`.
 
@@ -211,8 +212,8 @@ as "down".
 
 Three rules that are easy to get wrong:
 
-- **One Access app per hostname.** An `ingress:` rule added to
-  `deploy/cloudflared/config.yml` with no Access app is public the moment it routes (§11).
+- **One Access app per hostname.** A route added in the Cloudflare dashboard with no
+  Access app is public the moment it saves (§11).
 - **Never a `Bypass` policy for `/api/*`.** The SPA is same-origin, so its `fetch` calls
   already carry `CF_Authorization`; a hole in the gate buys nothing and is permanent.
 - **Keep the app password** (`ADMIN_PASSWORD_HASH` + the login form). Access is the outer
@@ -243,7 +244,7 @@ curl -sS "${AUTH[@]}" https://medialab.papi656.com/health
 # 6.2 nothing is published on the VPS itself (run from a DIFFERENT machine)
 nc -z -w2 <vps-ip> 80    ; echo "80=$?"     # nonzero
 nc -z -w2 <vps-ip> 443   ; echo "443=$?"    # nonzero
-nc -z -w2 <vps-ip> 8000  ; echo "8000=$?"   # nonzero
+nc -z -w2 <vps-ip> 4480  ; echo "4480=$?"   # nonzero
 
 # 6.3 the cookie shape: __Host- prefix, Secure, HttpOnly, no Domain
 curl -si "${AUTH[@]}" -X POST https://medialab.papi656.com/api/auth/login \
@@ -384,7 +385,7 @@ sudo /opt/medialab/scripts/restore.sh /srv/medialab/restore-check
 # -> restored: integrity=ok, job_rows=…, asset_rows=…, asset_files=…
 
 # 2. Mount it into a scratch container on a spare loopback port. Never over the
-#    live volume, never on 8000 (the connector dials that port).
+#    live volume, never on 4480 (the shared connector dials that port).
 docker run --rm -d --name medialab-restore \
   -p 127.0.0.1:8010:8000 \
   -e PROVIDER=fake -e DATA_DIR=/data -e STATIC_DIR=/app/static \
@@ -437,7 +438,7 @@ switch the code in a later release, drop the old column last.
 
 | Symptom | Cause | Fix |
 | --- | --- | --- |
-| Cloudflare `1033` / `502` | connector down, or `service:` port wrong | `journalctl -u cloudflared -n 50`; check `127.0.0.1:8000` answers on the host |
+| Cloudflare `1033` / `502` | connector down, or the route's service URL/port wrong | check the Coolify **Cloudflared** resource logs (it is a container, not a host service); confirm `curl http://127.0.0.1:4480/health` answers on the host |
 | Every `curl` returns `302` to `cloudflareaccess.com` | expected — Access is in front and no service token was sent | `. ~/.config/medialab/access.env` and use `"${AUTH[@]}"` (§6) |
 | A public URL answers `200` with `{"authenticated":false}` instead of `302` | the Access app is missing, bound to the wrong hostname, or has a `Bypass` policy | fix the app in Zero Trust → Access (§5.2); this is the D14 failure mode, not a nuisance |
 | UI shows "Signed out at the network edge" / requests fail with no server log line | the Access session expired mid-session; the edge's cross-origin `302` is unreadable to `fetch` | reload the page — that is the only way to renew it; the app deliberately does not fake a recovery |
@@ -457,16 +458,14 @@ switch the code in a later release, drop the old column last.
 
 ## 11. Adding a second service later
 
-1. Pick an unused loopback port (`8001`).
-2. Publish the new app as `127.0.0.1:8001:<port>` in Coolify, no domain.
-3. Add one `ingress` rule to `deploy/cloudflared/config.yml` **above** the `http_status:404`
-   catch-all, copy it to `/etc/cloudflared/config.yml`, `sudo systemctl restart cloudflared`.
-4. `cloudflared tunnel route dns medialab something.papi656.com`.
-5. **Create an Access app for the new hostname** (§5.2) with its own policy, *before* step
-   4. The step is not optional: the tunnel has no per-hostname auth, so a routed hostname
-   with no Access app is open to the internet until one is added.
+1. Pick the next unused loopback port in the map (§3, currently `4481`).
+2. Publish the new app as `127.0.0.1:4481:<port>` in Coolify, no domain.
+3. Add one route to the **shared** tunnel: Networking → Tunnels → Routes → Add route →
+   Published application → `something.papi656.com` → `http://127.0.0.1:4481`.
+4. **Create an Access app for the new hostname** (§5.2) with its own policy, *before*
+   step 3 saves. The step is not optional: the tunnel has no per-hostname auth, so a routed
+   hostname with no Access app is open to the internet until one is added.
 
-One connector, one tunnel, N hostnames. The tunnel token / credentials file is a bearer
-secret for every hostname on it — treat `/etc/cloudflared/<UUID>.json` like the OpenRouter
-key, and keep `chmod 600`. The same is true of an Access service token, scoped to its
-hostname's policy.
+One connector, one tunnel, N hostnames. The tunnel token is a bearer secret for every
+hostname on it — it lives in the Coolify Cloudflared resource's env vars, never in the
+repo. The same is true of an Access service token, scoped to its hostname's policy.
